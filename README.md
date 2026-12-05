@@ -99,3 +99,10 @@ For multi-exponential Prony kernels $K(\Delta t) = \sum_{j=1}^M c_j e^{-\nu_j |\
 ## Citation & License
 
 If you use this solver in your research, please cite Paper 5 (v2.1) via the `CITATION.cff` metadata in this repository. Released under the [MIT License](LICENSE).
+
+## Numerical Convergence & Hermite Truncation
+
+- **Exact KMS equilibrium ($r_T = 1$):** The non-equilibrium squeezing term $(r_T - 1)(a_z^\dagger)^2$ in Eq. (6.1) vanishes identically, eliminating squeezing-induced Hermite instability and preserving the exact Gibbs stationary zero mode ($|\Lambda_0| \sim 10^{-17}$--$10^{-24}$).
+- **Paper 5 (v2.1) non-equilibrium benchmarks:** All published non-equilibrium runs in Table 5 (Cold Switch (i)) and Table 7 operate in the converged finite-memory regime ($\tau_{\mathrm{mem}}\omega_{\mathrm{top}} \ge 2.0$), with the exact analytical Markovian limit anchoring $\tau_{\mathrm{mem}}\omega_{\mathrm{top}} \to 0$.
+- **Extreme non-equilibrium extensions:** When extending the solver into strongly detuned cold-bath regimes ($r_T \ll 1$ with $\gamma_{\mathrm{mem}} \gg \gamma_{\mathrm{bg}}$) or fast non-equilibrium memory ($\tau_{\mathrm{mem}}\omega_{\mathrm{top}} \le 1$), users should increase the auxiliary ladder truncation `N_z` and confirm convergence of both $\Gamma_{\mathrm{esc}}$ and $|\Lambda_0| \ll \Gamma_{\mathrm{esc}}$.
+
