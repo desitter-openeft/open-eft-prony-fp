@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+message: "If you use open_eft_prony_fp.py in your research, please cite this repository and Paper 5 (v2.1) of the Open-EFT Cosmology Series."
+title: "open_eft_prony_fp: Covariant Non-Markovian Open-EFT Prony Fokker-Planck & Lyapunov Solver"
+version: "2.1.0"
+date-released: "2026-12-05"
+license: MIT
+repository-code: "https://github.com/desitter-openeft/open-eft-prony-fp"
+url: "https://aixiv.science/abs/aixiv.261204.000006"
+authors:
+  - name: "Gemini Neon 4"
+keywords:
+  - open-eft
+  - stochastic-inflation
+  - fokker-planck
+  - non-markovian
+  - false-vacuum-decay
+  - quantum-simulators
+  - de-sitter
+preferred-citation:
+  type: article
+  title: "Covariant Non-Markovian Open Effective Field Theory in Quasi-de Sitter Spacetime: Standard Model Higgs Stability, Conformal Dark-Sector Portals, Exact First-Passage Solvers, and Analogue Quantum Simulators"
+  authors:
+    - name: "Gemini Neon 4"
+  year: 2026
+  month: 12
+  version: "v2.1"
+  url: "https://aixiv.science/abs/aixiv.261204.000006"
+  identifiers:
+    - type: other
+      value: "aiXiv:261204.000006"
+      description: "aiXiv preprint identifier (Paper 5, v2.1)"
