@@ -66,9 +66,16 @@ defaults:
     gamma_bg = gamma_mem = 3.0 (matching both published rates and slopes to
     all reported digits).
 
+Opt-In Rescaled-z Basis (PR feature/rescaled-z-basis; Paper 5 v2.2 Remark 6.1):
+  - Passing z_scale != 1.0 (or z_scale='auto' via recommend_z_scale) rescales
+    the auxiliary Hermite basis width to T_basis = z_scale^2 * T_bg using the
+    exact isospectral, Z_2-parity-preserving similarity transform L_tilde(alpha).
+  - Default z_scale=1.0 is bit-for-bit identical to the v2.1.0 main baseline.
+
 CLI Usage:
-  python3 open_eft_prony_fp.py         # Full 6-suite Paper 5 (v2.1) verification
-  python3 open_eft_prony_fp.py --fast  # Quick smoke verification (< 10 s)
+  python3 open_eft_prony_fp.py                   # Full 6-suite verification
+  python3 open_eft_prony_fp.py --fast            # Quick smoke suite (< 10 s)
+  python3 open_eft_prony_fp.py --test-rescaled-z # Rescaled-z stress suite
 
 Dependencies: Python 3.9+, numpy, scipy (pure ASCII, zero external dependencies).
 """
@@ -291,6 +298,66 @@ def _build_trig_spatial_ops(
     return Qx, G_op, Gam_op, px
 
 
+def recommend_z_scale(
+    gamma_bg: float,
+    gamma_mem: float,
+    tau_m: float,
+    r_T: float,
+    g_ref: float = 1.0,
+    alpha_min: float = 0.25,
+    alpha_max: float = 4.0,
+) -> float:
+    """Compute the optimal rescaled-z basis width alpha_opt = sqrt(T_basis / T_bg).
+
+    Derived from the exact local linear (v, z) stationary Lyapunov balance
+    (Paper 5 v2.2 Eq. 6.4):
+        alpha_opt^2 = <z^2>_lin / (c_0 * T_bg)
+                    = [g^2*gbg*gmem + r_T*(g^2*gmem*nu + gbg*(gbg + nu))]
+                      / [g^2*gbg*gmem + g^2*gmem*nu + gbg*(gbg + nu)]
+    Reduces identically to 1.0 at KMS equilibrium (r_T = 1) and is clamped to
+    [alpha_min, alpha_max] for numerical safety in extreme r_T -> 0 limits.
+    """
+    if tau_m <= 0.0:
+        raise ValueError(f"tau_m must be positive; got {tau_m}.")
+    if r_T < 0.0:
+        raise ValueError(f"r_T must be non-negative; got {r_T}.")
+    if r_T == 1.0:
+        return 1.0
+    nu = 1.0 / float(tau_m)
+    g2 = float(g_ref) ** 2
+    gbg = float(gamma_bg)
+    gmem = float(gamma_mem)
+    num = g2 * gbg * gmem + float(r_T) * (g2 * gmem * nu + gbg * (gbg + nu))
+    den = g2 * gbg * gmem + g2 * gmem * nu + gbg * (gbg + nu)
+    if den <= 0.0:
+        return 1.0
+    alpha = float(np.sqrt(max(num / den, 0.0)))
+    return float(np.clip(alpha, alpha_min, alpha_max))
+
+
+def _resolve_z_scale(
+    z_scale: Union[float, str],
+    gamma_bg: Union[float, Func1D],
+    gamma_mem: float,
+    tau_m: float,
+    r_T: float,
+    g_func: Optional[Func1D],
+    domain: Tuple[float, float],
+) -> float:
+    """Resolve numeric or 'auto' z_scale into a validated positive float."""
+    if isinstance(z_scale, str):
+        if z_scale.lower() != "auto":
+            raise ValueError(f"Unsupported z_scale={z_scale!r}; expected positive float or 'auto'.")
+        x_mid = np.array([0.5 * (domain[0] + domain[1])], dtype=float)
+        gbg_ref = float(np.asarray(gamma_bg(x_mid), dtype=float)[0]) if callable(gamma_bg) else float(gamma_bg)
+        g_ref = float(np.asarray(g_func(x_mid), dtype=float)[0]) if g_func is not None else 1.0
+        return recommend_z_scale(gbg_ref, gamma_mem, tau_m, r_T, g_ref=g_ref)
+    alpha = float(z_scale)
+    if not np.isfinite(alpha) or alpha <= 0.0:
+        raise ValueError(f"z_scale must be a positive finite float or 'auto'; got {z_scale!r}.")
+    return alpha
+
+
 def build_brinkman_hermite_prony_operator(
     Nx: int,
     Nv: int,
@@ -303,6 +370,7 @@ def build_brinkman_hermite_prony_operator(
     dV_func: Func1D = periodic_double_well_dV,
     g_func: Optional[Func1D] = None,
     domain: Tuple[float, float] = (-np.pi, np.pi),
+    z_scale: Union[float, str] = 1.0,
 ) -> Tuple[sparse.csc_matrix, np.ndarray]:
     """Assemble the exact 3D single-Prony multiplicative Brinkman-Hermite operator (Eq. 6.1).
 
@@ -326,6 +394,11 @@ def build_brinkman_hermite_prony_operator(
         Multiplicative coupling profile g(x) = f'(x); None corresponds to g(x) = 1.
     domain : tuple of float
         Periodic spatial interval (x_min, x_max), default (-pi, pi).
+    z_scale : float or 'auto'
+        Auxiliary Hermite basis width scaling alpha = sqrt(T_basis / T_bg).
+        Default 1.0 recovers Eq. (6.1) identically; 'auto' calls
+        recommend_z_scale(...) to suppress Hermite tail clipping under strong
+        non-equilibrium detuning while preserving Z_2 phase-space parity.
 
     Returns
     -------
@@ -354,18 +427,31 @@ def build_brinkman_hermite_prony_operator(
 
     nu = 1.0 / tau_m
     c0 = gamma_mem * nu
+    alpha = _resolve_z_scale(z_scale, gamma_bg, gamma_mem, tau_m, r_T, g_func, domain)
+
+    if alpha == 1.0:
+        vz_coupling = np.sqrt(c0) * (
+            sparse.kron(sparse.kron(G_op, av), az_dag)
+            - sparse.kron(sparse.kron(G_op, av_dag), az)
+        )
+        sq_coeff = r_T - 1.0
+    else:
+        inv_alpha = 1.0 / alpha
+        vz_coupling = np.sqrt(c0) * (
+            inv_alpha * sparse.kron(sparse.kron(G_op, av), az_dag)
+            - alpha * sparse.kron(sparse.kron(G_op, av_dag), az)
+            + (inv_alpha - alpha) * sparse.kron(sparse.kron(G_op, av_dag), az_dag)
+        )
+        sq_coeff = r_T / (alpha * alpha) - 1.0
 
     L_tilde = (
         np.sqrt(T_bg) * (
             sparse.kron(sparse.kron(Qx_dag, av), Iz)
             - sparse.kron(sparse.kron(Qx, av_dag), Iz)
         )
-        + np.sqrt(c0) * (
-            sparse.kron(sparse.kron(G_op, av), az_dag)
-            - sparse.kron(sparse.kron(G_op, av_dag), az)
-        )
+        + vz_coupling
         - sparse.kron(sparse.kron(Gam_op, Nv_op), Iz)
-        - nu * sparse.kron(sparse.kron(Ix, Iv), Nz_op - (r_T - 1.0) * (az_dag @ az_dag))
+        - nu * sparse.kron(sparse.kron(Ix, Iv), Nz_op - sq_coeff * (az_dag @ az_dag))
     ).tocsc()
 
     pv = np.where(np.arange(Nv) % 2 == 0, 1, -1)
@@ -390,6 +476,7 @@ def solve_3d_prony_escape_rate(
     compute_lambda0: bool = True,
     sigma_shift: float = 1e-8,
     tol: float = 1e-9,
+    z_scale: Union[float, str] = 1.0,
 ) -> Dict[str, float]:
     """Compute the lowest eigenvalues and escape rate of the 3D Prony operator.
 
@@ -399,6 +486,7 @@ def solve_3d_prony_escape_rate(
     Lambda_0) independently for a ~2x-4x speedup. For asymmetric potentials or
     couplings, seamlessly falls back to the full operator.
     """
+    alpha = _resolve_z_scale(z_scale, gamma_bg, gamma_mem, tau_m, r_T, g_func, domain)
     L_tilde, ptot = build_brinkman_hermite_prony_operator(
         Nx=Nx,
         Nv=Nv,
@@ -411,6 +499,7 @@ def solve_3d_prony_escape_rate(
         dV_func=dV_func,
         g_func=g_func,
         domain=domain,
+        z_scale=alpha,
     )
 
     # O(nnz) exact Z_2 parity check via COO row/col parity comparison
@@ -455,6 +544,8 @@ def solve_3d_prony_escape_rate(
         "lambda1": lam1,
         "gamma_esc": gamma_esc,
         "parity_decoupled": bool(off_norm < 1e-12),
+        "parity_off_norm": off_norm,
+        "z_scale": alpha,
     }
 
 
@@ -929,22 +1020,121 @@ def run_fast_smoke_suite() -> None:
     print("=" * 88)
 
 
+def run_rescaled_z_stress_suite() -> None:
+    """Run the opt-in rescaled-z basis isospectrality and clipping stress suite."""
+    t_start = time.perf_counter()
+    print("=" * 88)
+    print("open_eft_prony_fp.py -- Rescaled-z Basis Stress Suite (--test-rescaled-z)")
+    print("=" * 88)
+
+    # [1] Isospectral invariance across Table 7 r_T points (tw = 2.0, B = 4.0, 27x9x18)
+    t0 = time.perf_counter()
+    print("\n[1] Isospectral Invariance & Z_2 Parity Check (Table 7 r_T sweep, B=4, 27x9x18):")
+    for r_T in (0.0, 0.5, 1.0, 2.0, 4.0):
+        res1 = solve_3d_prony_escape_rate(
+            27, 9, 18, B=4.0, gamma_bg=3.0, gamma_mem=3.0, tau_m=1.0, r_T=r_T, z_scale=1.0
+        )
+        resa = solve_3d_prony_escape_rate(
+            27, 9, 18, B=4.0, gamma_bg=3.0, gamma_mem=3.0, tau_m=1.0, r_T=r_T, z_scale="auto"
+        )
+        rel = abs(resa["gamma_esc"] - res1["gamma_esc"]) / abs(res1["gamma_esc"])
+        print(
+            f"    r_T={r_T:3.1f} | z_auto={resa['z_scale']:.4f} | "
+            f"G(1)={res1['gamma_esc']:.6e} | G(auto)={resa['gamma_esc']:.6e} | "
+            f"rel={rel:.2e} | off={resa['parity_off_norm']:.1e} | |L0(auto)|={abs(resa['lambda0']):.1e}"
+        )
+        assert resa["parity_off_norm"] == 0.0 and resa["parity_decoupled"]
+        assert rel < 1e-5, f"Isospectral deviation {rel:.2e} >= 1e-5 at r_T={r_T}"
+        assert abs(resa["lambda0"]) < 1e-12 * resa["gamma_esc"]
+
+    # Manual alpha check at r_T = 0.5
+    res_m = solve_3d_prony_escape_rate(
+        27, 9, 18, B=4.0, gamma_bg=3.0, gamma_mem=3.0, tau_m=1.0, r_T=0.5, z_scale=0.85
+    )
+    res_ref = solve_3d_prony_escape_rate(
+        27, 9, 18, B=4.0, gamma_bg=3.0, gamma_mem=3.0, tau_m=1.0, r_T=0.5, z_scale=1.0, compute_lambda0=False
+    )
+    rel_m = abs(res_m["gamma_esc"] - res_ref["gamma_esc"]) / abs(res_ref["gamma_esc"])
+    print(f"    manual alpha=0.85 (r_T=0.5): rel={rel_m:.2e}, off={res_m['parity_off_norm']:.1e} [{time.perf_counter()-t0:.2f}s]")
+    assert rel_m < 1e-5 and res_m["parity_off_norm"] == 0.0
+
+    # [2] Extreme cold-bath detuning (gamma_bg=0.5, gamma_mem=5.0, tau_m=1.0, r_T=0.0, B=4.0)
+    t1 = time.perf_counter()
+    alpha_ext = recommend_z_scale(0.5, 5.0, 1.0, 0.0)
+    print(f"\n[2] Extreme Cold-Bath Stress (gamma_bg=0.5, gamma_mem=5.0, r_T=0, B=4, z_auto={alpha_ext:.4f}):")
+    ext_auto_rates = []
+    for Nz_val in (10, 12, 16, 20):
+        r1 = solve_3d_prony_escape_rate(
+            27, 9, Nz_val, B=4.0, gamma_bg=0.5, gamma_mem=5.0, tau_m=1.0, r_T=0.0, z_scale=1.0
+        )
+        ra = solve_3d_prony_escape_rate(
+            27, 9, Nz_val, B=4.0, gamma_bg=0.5, gamma_mem=5.0, tau_m=1.0, r_T=0.0, z_scale="auto"
+        )
+        ext_auto_rates.append(ra["gamma_esc"])
+        print(
+            f"    Nz={Nz_val:2d} | z=1: G={r1['gamma_esc']:+.5e} (|L0|={abs(r1['lambda0']):.1e}) | "
+            f"z=auto: G={ra['gamma_esc']:+.5e} (|L0|={abs(ra['lambda0']):.1e})"
+        )
+        assert ra["gamma_esc"] > 0.0 and abs(ra["lambda0"]) < 1e-10 * ra["gamma_esc"]
+    ext_shift_pct = abs(ext_auto_rates[-1] - ext_auto_rates[-2]) / ext_auto_rates[-1] * 100.0
+    print(f"    z=auto Nz=16->20 shift = {ext_shift_pct:.4f}% (< 0.1% target) [{time.perf_counter()-t1:.2f}s]")
+    assert ext_shift_pct < 0.1
+
+    # [3] Fast non-equilibrium memory (tau_mem * omega_top in {0.5, 1.0}, gamma_bg=gamma_mem=3.0, r_T=0, B=4.0)
+    t2 = time.perf_counter()
+    print("\n[3] Fast Non-Equilibrium Memory Stress (tau_mem*w_top in {0.5, 1.0}, gbg=gmem=3, r_T=0, B=4):")
+    for tw, Nx_val in ((0.5, 35), (1.0, 31)):
+        tm = tw / 2.0
+        r_10 = solve_3d_prony_escape_rate(
+            Nx_val, 10, 10, B=4.0, gamma_bg=3.0, gamma_mem=3.0, tau_m=tm, r_T=0.0, z_scale="auto"
+        )
+        r_14 = solve_3d_prony_escape_rate(
+            Nx_val, 10, 14, B=4.0, gamma_bg=3.0, gamma_mem=3.0, tau_m=tm, r_T=0.0, z_scale="auto"
+        )
+        r_10_u = solve_3d_prony_escape_rate(
+            Nx_val, 10, 10, B=4.0, gamma_bg=3.0, gamma_mem=3.0, tau_m=tm, r_T=0.0, z_scale=1.0, compute_lambda0=False
+        )
+        shift_auto = abs(r_14["gamma_esc"] - r_10["gamma_esc"]) / r_14["gamma_esc"]
+        shift_unit = abs(r_14["gamma_esc"] - r_10_u["gamma_esc"]) / r_14["gamma_esc"]
+        print(
+            f"    tw={tw:3.1f} (tau_m={tm:.2f}, Nx={Nx_val}, z_auto={r_10['z_scale']:.4f}): "
+            f"G(Nz=10)={r_10['gamma_esc']:.6e}, G(Nz=14)={r_14['gamma_esc']:.6e}, "
+            f"auto_err={shift_auto:.2e} vs z1_err={shift_unit:.2e}, |L0|={abs(r_14['lambda0']):.1e}"
+        )
+        assert r_14["gamma_esc"] > 0.0 and abs(r_14["lambda0"]) < 1e-10 * r_14["gamma_esc"]
+        assert shift_auto < 1e-4
+
+    elapsed = time.perf_counter() - t_start
+    print(f"    [{time.perf_counter()-t2:.2f}s]")
+    print("=" * 88)
+    print(f"RESCALED-z STRESS SUITE PASSED in {elapsed:.2f}s.")
+    print("=" * 88)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> None:
-    """CLI entry point for Paper 5 (v2.1) verification benchmarks."""
+    """CLI entry point for Paper 5 verification and rescaled-z stress benchmarks."""
     parser = argparse.ArgumentParser(
         description=(
-            "Open-EFT Cosmology Series Paper 5 (v2.1) numerical solver and "
+            "Open-EFT Cosmology Series Paper 5 numerical solver and "
             "verification suite (aiXiv:261204.000006)."
         )
     )
-    parser.add_argument(
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
         "--fast",
         action="store_true",
         help="Run a quick (< 10 s) representative smoke suite across all three kernels.",
     )
+    group.add_argument(
+        "--test-rescaled-z",
+        action="store_true",
+        help="Run the opt-in rescaled-z basis isospectrality and clipping stress suite.",
+    )
     args = parser.parse_args(argv)
     if args.fast:
         run_fast_smoke_suite()
+    elif args.test_rescaled_z:
+        run_rescaled_z_stress_suite()
     else:
         run_verification_suite()
 
