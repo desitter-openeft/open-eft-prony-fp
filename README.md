@@ -38,6 +38,11 @@ Run the complete 6-suite Paper 5 (v2.1) verification benchmark:
 python3 open_eft_prony_fp.py
 ```
 
+Run the opt-in rescaled-`z` isospectrality and extreme-detuning stress suite:
+
+```bash
+python3 open_eft_prony_fp.py --test-rescaled-z
+
 ### Python API Example
 
 ```python
@@ -105,3 +110,20 @@ If you use this solver in your research, please cite Paper 5 (v2.1) via the `CIT
 - **Exact KMS equilibrium ($r_T = 1$):** The non-equilibrium squeezing term $(r_T - 1)(a_z^\dagger)^2$ in Eq. (6.1) vanishes identically, eliminating stationary-state Hermite truncation error ($|\Psi_0\rangle \propto e^{-\beta V/2}|0_v\rangle|0_z\rangle$, $|\Lambda_0| \lesssim 3 \times 10^{-17}$ down to $10^{-24}$) while the excited escape mode converges smoothly with modest `(N_v, N_z)`.
 - **Paper 5 (v2.1) non-equilibrium benchmarks:** All published non-equilibrium runs in Table 5 (Cold Switch (i)) and Table 7 operate in the converged finite-memory regime ($\tau_{\mathrm{mem}}\omega_{\mathrm{top}} \ge 2.0$), maintaining $|\Lambda_0| \lesssim 5 \times 10^{-16}$ across all cold-bath (`r_T = 0`) runs and $|\Lambda_0|/\Gamma_{\mathrm{esc}} \le 1.3 \times 10^{-10}$ across the full `r_T` sweep (up to `r_T = 4.0`), with the exact analytical Markovian limit anchoring $\tau_{\mathrm{mem}}\omega_{\mathrm{top}} \to 0$.
 - **Extreme non-equilibrium extensions:** When extending the solver into strongly detuned regimes (`r_T << 1` with `gamma_mem >> gamma_bg`, or `r_T >> 1`) or fast non-equilibrium memory ($\tau_{\mathrm{mem}}\omega_{\mathrm{top}} \le 1$), increase the auxiliary ladder truncation `N_z` and confirm convergence of both $\Gamma_{\mathrm{esc}}$ and $|\Lambda_0| \ll \Gamma_{\mathrm{esc}}$.
+
+### Opt-In Rescaled-`z` Basis (`z_scale`)
+
+For strongly detuned non-equilibrium regimes (`r_T << 1` with `gamma_mem >> gamma_bg`, `r_T >> 1`, or fast memory $\tau_{\mathrm{mem}}\omega_{\mathrm{top}} \le 1$), `build_brinkman_hermite_prony_operator` and `solve_3d_prony_escape_rate` accept an opt-in `z_scale` parameter implementing the exact isospectral, $\mathbb{Z}_2$-parity-preserving similarity transform of Paper 5 (v2.2, Remark 6.1, Eqs. 6.3--6.4):
+
+- **Default (`z_scale=1.0`):** Executes the unchanged Eq. (6.1) code path, remaining bit-for-bit backward compatible with release `v2.1.0`.
+- **Automatic width selection (`z_scale="auto"`):** Dispatches to `recommend_z_scale(gamma_bg, gamma_mem, tau_m, r_T, g_ref=1.0)` (exact local linear stationary variance ratio $\alpha_{\mathrm{opt}} = \sqrt{\langle z^2\rangle_{\mathrm{lin}}/(c_0 T_{\mathrm{bg}})}$, returning `1.0` at KMS $r_T = 1$ with safe `[0.25, 4.0]` clamping).
+- **Verified stress-test convergence (`python3 open_eft_prony_fp.py --test-rescaled-z`):** Confirms exact $\mathbb{Z}_2$ parity preservation (`parity_off_norm = 0.0`), isospectral invariance (`< 1e-5`, max `4.15e-6` across the Table 7 `r_T` sweep), and clipping resolution in extreme cold-bath (`gamma_bg=0.5, gamma_mem=5.0, r_T=0`: `0.0187%` shift for `N_z=16 -> 20`, $\vert{}\Lambda_0\vert{} = 9.4 \times 10^{-16}$) and fast-memory ($\tau_{\mathrm{mem}}\omega_{\mathrm{top}} \in \{0.5, 1.0\}$: `2.42e-7` and `2.81e-5` shift for `N_z=10 -> 14`) regimes.
+
+```python
+from open_eft_prony_fp import recommend_z_scale, solve_3d_prony_escape_rate
+
+alpha_opt = recommend_z_scale(gamma_bg=0.5, gamma_mem=5.0, tau_m=1.0, r_T=0.0, g_ref=1.0)
+res = solve_3d_prony_escape_rate(
+    27, 9, 16, B=4.0, gamma_bg=0.5, gamma_mem=5.0, tau_m=1.0, r_T=0.0, z_scale="auto"
+)
+print("alpha_opt =", round(alpha_opt, 4), "| Gamma_esc =", f"{res['gamma_esc']:.5e}")
